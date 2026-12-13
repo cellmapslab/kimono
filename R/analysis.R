@@ -67,10 +67,11 @@ plot_kimono <- function(ig_kimono, title = ''){
        vertex.label = V(ig_kimono)$label,
        vertex.label.color = 'black',
        vertex.label.cex = .7,
+       edge.arrow.size = .4,
        rescale = TRUE
   )
 
-  graphics::legend(x = -1.5, y = -1.1, layer_levels, pch = 21,
-                   col = "#777777", pt.bg = color, pt.cex = 2, cex = .8, bty = "n", ncol = 1)
+  graphics::legend("bottomleft", layer_levels, pch = 21, col = "#777777", pt.bg = color,
+                   pt.cex = 2, cex = .8, bty = "n", ncol = 1, xpd = TRUE)
   invisible(NULL)
 }

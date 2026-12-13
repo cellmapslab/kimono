@@ -1,15 +1,8 @@
 ---
 title: "<div class='mytitle'>KiMONo</div>Knowledge Guided Multi-Omic Network Inference"
-#author: "<center>[Christoph Ogris](https://github.com/cellmapslab/kimono) </center>"
 date: "<center>`r format(Sys.time(), '%d %B %Y')`</center>"
-mail: "christoph.ogris@helmholtz-muenchen.de"
-linkedin: "christoph-ogris-6a223082"
-twitter: "christoph_ogris"
-github: "00chris00"
-home: "www.helmholtz-muenchen.de/icb/index.html"
-logo: "logo.png"
 output:
-  lazyrmd::lazy_render:
+  html_document:
     toc: TRUE
     toc_float:
       collapsed: true
@@ -22,42 +15,31 @@ output:
 
 <br><br>
 
-> This is a tutorial for multi-modal graph inference and analysis using the KiMONo framework on fictional data. <br> [Ogris et. al, 2021](https://www.nature.com/articles/s41598-021-85544-4)
+> This is a tutorial for multi-modal graph inference and analysis using the KiMONo framework on simulated data. <br> [Ogris et. al, 2021](https://www.nature.com/articles/s41598-021-85544-4)
 
 
 <center>![Figure 1](intro.png){width='80%'}</center>
 <br><br>
 
-Graph inference from multimodal biological data sets of different measurement techniques has always been a big challenge in life science. KiMONo infers a multimodal graph by creating a sparse group lasso regression model for each feature. The method uses prior knowledge to pre-weight features. All trained models are then combined in a graph. Here nodes represent an individual input feature, like blood parameters, genes or proteins, and edges are modeled relations between them.
+Graph inference from multimodal biological data sets of different measurement techniques has always been a big challenge in life science. KiMONo infers a multimodal graph by creating a sparse group lasso regression model for each feature. The method uses prior knowledge to select the features each model may use. All trained models are then combined in a graph. Here nodes represent an individual input feature, like blood parameters, genes or proteins, and edges are modeled relations between them.
 
 
 
 # Example
 ***
 ## Libraries
-```{r, warning = FALSE,  message=FALSE}
-library(kimono) # framework
-
-#Dependencies
-library(igraph) # network structures and statistics
-library(data.table) # replacing data frames
-library(oem)  # SGL implementation
-library(foreach) # Parallelization
-library(doSNOW) # multi-core support
-library(dplyr)  
-library(tidyverse)
-  
+```{r, warning = FALSE, message = FALSE}
+library(kimono) # framework, also attaches igraph, data.table and dplyr
 
 #Visualization
 library(ggplot2)
-library(cowplot) 
+library(cowplot)
 library(DT)
-
 ```
 
 ## Multi-modal data
 
-In this example we look at fictional transcriptomic, proteomic and phenotypic data.
+In this example we look at simulated transcriptomic, proteomic and phenotypic data of 100 samples.
 
 * Rows represent samples
 * Columns represent features
@@ -73,12 +55,29 @@ proteome <- fread("data/proteome.csv")
 head(proteome)
 ```
 
+The data was simulated with [data/simulate_data.R](data/simulate_data.R) and contains the following true relations, so we can check what KiMONo recovers:
+
+| target | depends on |
+|---|---|
+| gene_C | gene_A |
+| gene_D | gene_B |
+| gene_E | gene_C |
+| protein m | gene_A |
+| protein n | gene_B, gene_C (negative) |
+| protein o | gene_D |
+| protein p | gene_E |
+| protein q | nothing |
+| phenotype z | gene_B, protein o |
+
 ### Preprocessing
 #### Matched samples
 KiMONo relies on the fact that we feed it with matched samples. Meaning each row in each data type must represent the same sample.
 ```{r, warning = FALSE}
 phenotype <- phenotype[match(transcriptome$sample, phenotype$sample),]
 proteome <- proteome[match(transcriptome$sample, proteome$sample),]
+
+stopifnot(all(phenotype$sample == transcriptome$sample),
+          all(proteome$sample == transcriptome$sample))
 ```
 
 #### Dummy coding
@@ -86,7 +85,7 @@ proteome <- proteome[match(transcriptome$sample, proteome$sample),]
 phenotype$z %>% head
 ```
 
-Character based variables must be either dummy coded or excluded
+Character based variables must be either dummy coded or excluded. Here the groups are ordered (A < B < C), so we can code them as numbers.
 ```{r, warning = FALSE}
 phenotype$z <- phenotype$z %>% as.factor %>% as.numeric
 phenotype$z %>% head
@@ -106,68 +105,80 @@ rm(transcriptome,phenotype,proteome)
 
 ## Prior data
 ***
-KiMONo converts simple csv based files to a prior network which suits us as an inference blueprint. 
+KiMONo converts simple csv based files to a prior network which serves as an inference blueprint.
 
 ```{r, warning = FALSE}
 gene_gene <- fread("data/mapping_expr.csv")
-gene_gene %>% head
+gene_gene
 gene_proteome <- fread("data/mapping_expr_prot.csv")
-gene_proteome %>% head
-
+gene_proteome
 ```
 
 > Each row represents a pair of features which is **known** to be related.
 
-KiMONo uses the **igraph package** to efficiently incorporate the prior information.
+Prior knowledge is rarely perfect: this prior misses the true relation gene_C - gene_E and contains relations that are not in the data (gene_A - gene_B, gene_C - m, gene_A - q and gene_E - q).
+
+A mapping with only two columns can be converted with `load_mapping(df, c("layer_1", "layer_2"))`. KiMONo uses the **igraph package** to efficiently incorporate the prior information.
 ```{r, warning = FALSE}
-prior_network <- create_prior_network(rbind(gene_proteome,gene_gene) ) ## prior network
+prior_network <- create_prior_network(rbind(gene_proteome, gene_gene)) ## prior network
+prior_network
 ```
 
 #### Plotting prior network
 ```{r, warning = FALSE}
-vertex <- do.call(rbind,strsplit(V(prior_network)$name,split = '___'))
+prior_colors <- c(gene = "steel blue", protein = "orange")
 
-prior_network %>% plot(edge.curved=0,
-                       main = 'Prior Network',
-     vertex.color = c("steel blue", "orange")[vertex[,1] %>% as.factor %>% as.numeric],
-     vertex.frame.color="white",
-     vertex.label = vertex[,2], 
-     vertex.label.color='black',
-     vertex.label.cex=.7,
-     layout=layout_randomly, rescale=F) 
-legend(x=-1.5, y=-1.1, c("Genes","Proteins"), pch=21,
-       col="#777777", pt.bg=c("steel blue", "orange"), pt.cex=2, cex=.8, bty="n", ncol=1)
+set.seed(1)
+plot(prior_network,
+     edge.curved = 0,
+     main = 'Prior Network',
+     vertex.color = prior_colors[V(prior_network)$layer],
+     vertex.frame.color = "white",
+     vertex.label = V(prior_network)$id_name,
+     vertex.label.color = 'black',
+     vertex.label.cex = .7,
+     layout = layout_with_kk)
+legend("bottomleft", names(prior_colors), pch = 21, xpd = TRUE,
+       col = "#777777", pt.bg = prior_colors, pt.cex = 2, cex = .8, bty = "n", ncol = 1)
 ```
 
 # KiMONo
 ***
 
-Inference steps: 
+Inference steps:
 
 1) Load the prior
-2) Check if there are layers without priors; if so, their features are added to every model
-3) Iterate over each data type 
-4) Train a Sparse Group Lasso model for each node(target or y) in the prior network and determine the:
-    * effects sizes of connected features (predictors)
-    * r squared 
+2) Check if there are layers without prior (here: phenotype); if so, their features are added to every model
+3) Iterate over each data type
+4) Train a Sparse Group Lasso model for each node (target or y) in the prior network and determine the:
+    * effect sizes of connected features (predictors)
+    * r squared
     * mse
 5) Combine all models
+6) Optionally (`infer_missing_prior = TRUE`): train models for the features of layers without prior, using the features they were associated with in step 4
 
 <br><br>
 
 Regression model:
 \[\begin{aligned} y \sim X\beta + \epsilon \\		\end{aligned}\]
-		
+
 Sparse Group Lasso penalty:
 \[  \frac{1}{2n} \Bigg|\Bigg| y - \sum_{l=1}^{m} X^{(l)} \beta^{(l)} \Bigg|\Bigg|_{2}^{2} + ( 1 - \alpha ) \lambda \sum_{l=1}^{m} \sqrt{p_{l}}\big|\big|\beta^{(l)}\big|\big|_2  + \alpha\lambda\big|\big|\beta \big|\big|_1 \]
 
+The groups \(l\) are the data layers. \(\lambda\) is chosen by 5-fold cross-validation with the one-standard-error rule.
+
 ## Call KiMONo
-```{r, warning = FALSE}
-network <- kimono(input_data, prior_network ,core = 2, infer_missing_prior = TRUE)
-#plot network
-to_igraph(network) %>% plot_kimono(title='KiMONo Network (directed)')
-to_igraph(network, directed = F) %>% plot_kimono(title='KiMONo Network (undirected)')
+```{r, warning = FALSE, results = 'hide'}
+network <- kimono(input_data, prior_network, core = 2, infer_missing_prior = TRUE)
 ```
+
+```{r, warning = FALSE}
+#plot network
+to_igraph(network) %>% plot_kimono(title = 'KiMONo Network (directed)')
+to_igraph(network, directed = FALSE) %>% plot_kimono(title = 'KiMONo Network (undirected)')
+```
+
+In the undirected network only relations inferred in both directions (A predicts B and B predicts A) are kept.
 
 ## Result
 <br>
@@ -175,7 +186,7 @@ Columns:
 
   * **target** - vector y in regression model
   * **predictor** - each feature in X used in model y
-  * **value** - effect size of predictor on target
+  * **value** - effect size of predictor on target (standardized)
   * **r_squared** - model performance
   * **mse** - model error
   * **predictor_layer** - input data the predictor belongs to
@@ -183,9 +194,22 @@ Columns:
 
 <br>
 ```{r, warning = FALSE}
-DT::datatable(head(network), class = 'cell-border stripe')
+DT::datatable(network, class = 'cell-border stripe') %>% formatRound(c('value', 'r_squared', 'mse'), 3)
 ```
 
+## Comparison with the true relations
+
+What to look for in the table below:
+
+* All true relations that are part of the prior are recovered, including the negative effect of gene_C on protein n.
+* The phenotype had no prior at all, yet its relations to gene_B and protein o are found.
+* Protein q has no relation in the data: the prior links gene_A - q and gene_E - q are not selected.
+* The prior link gene_C - m is not in the data but still gets an effect, because gene_C is a noisy copy of gene_A, the true driver of m. Correlated features can stand in for each other, and even stability selection (below) selects this edge in every run; the quality of the prior matters.
+* The true relation gene_C - gene_E is missing from the prior, so KiMONo can not find it; gene_E is explained via protein p instead.
+
+```{r, warning = FALSE}
+network[predictor != '(Intercept)' & value != 0, .(target, predictor, value = round(value, 2))][order(target, -abs(value))]
+```
 
 # Network Analysis
 ***
@@ -194,73 +218,76 @@ DT::datatable(head(network), class = 'cell-border stripe')
 
 Evaluating the r2 for each model gives us the possibility to compare the performances of our models.
 
-> Note the rsquared is the same for each target.  
+> Note the r squared is the same for each target. We therefore only use one row (the intercept) per model.
 
 ```{r, warning = FALSE}
-gg_all <- network[predictor == '(Intercept)',] %>%  
-            ggplot( aes(y=r_squared))  +
-                    geom_boxplot()
+models <- network[predictor == '(Intercept)', ]
 
-gg_grouped <- network[predictor == '(Intercept)',] %>%  
-            ggplot( aes(y=r_squared,x=target_layer))  +   
-                    geom_boxplot(fill=c("steel blue",'#842F39', "orange"))
+gg_all <- ggplot(models, aes(y = r_squared)) +
+  geom_boxplot() +
+  theme_minimal() +
+  theme(axis.text.x = element_blank())
+
+gg_grouped <- ggplot(models, aes(y = r_squared, x = target_layer, fill = target_layer)) +
+  geom_boxplot(show.legend = FALSE) +
+  scale_fill_manual(values = c(gene = "steel blue", phenotype = '#842F39', protein = "orange")) +
+  theme_minimal()
 
 plot_grid(gg_all, gg_grouped, rel_widths = c(1, 2))
 
+nnodes <- c(network$target, network$predictor) %>% setdiff('(Intercept)') %>% unique %>% length
+nedges <- network[predictor != '(Intercept)' & value != 0] %>% nrow
 
-nnodes <- c(network$target, network$predictor) %>% unique %>% length
-nedges <- dim(network)[1]
-
-cat('Number of Nodes: ',nnodes)
-cat('Number of Edges: ',nedges)
+cat('Number of Nodes: ', nnodes, '\n')
+cat('Number of Edges: ', nedges, '\n')
 ```
 
 
-## Filter network 
+## Filter network
 
 Often we are only interested in models which perform well and have large effect sizes.
 ```{r, warning = FALSE}
-network <- network %>% 
-  filter(value > 0.001 | value < -0.001 ) %>% # filter low effects
-  filter(r_squared > 0.001)  %>%  # filter low performing models
-  filter(predictor != '(Intercept)') # filter all intercepts (should be close to 0 due to normalization step)
+network <- network %>%
+  filter(abs(value) > 0.05) %>% # filter low effects
+  filter(r_squared > 0.1)  %>%  # filter low performing models
+  filter(predictor != '(Intercept)') # filter all intercepts (close to 0 due to normalization step)
 ```
 
 New network properties
 ```{r, warning = FALSE}
 nnodes <- c(network$target, network$predictor) %>% unique %>% length
-nedges <- dim(network)[1]
+nedges <- nrow(network)
 
-cat('Number of Nodes: ',nnodes)
-cat('Number of Edges: ',nedges)
+cat('Number of Nodes: ', nnodes, '\n')
+cat('Number of Edges: ', nedges, '\n')
 ```
 
 Generate igraph for easier network analysis
 ```{r, warning = FALSE}
-#generate undirected igraph
-ig_network <- to_igraph(network, directed=TRUE) 
-ig_network %>% plot_kimono
+#generate directed igraph
+ig_network <- to_igraph(network, directed = TRUE)
+ig_network %>% plot_kimono(title = 'Filtered KiMONo Network')
 ```
 
 ## General
 ```{r, warning = FALSE}
-cat('Density: ', ecount(ig_network)/(vcount(ig_network)*(vcount(ig_network)-1)), '\n' )
+cat('Density: ', edge_density(ig_network), '\n' )
 cat('Reciprocity: ', reciprocity(ig_network) , '\n' )
-cat('Transitivity: ', transitivity(as.undirected(ig_network, mode="collapse")) , '\n' )
+cat('Transitivity: ', transitivity(as_undirected(ig_network, mode = "collapse")) , '\n' )
 ```
 
 
 ## Node degree and distribution
 ```{r, warning = FALSE}
-deg <- degree(ig_network, mode="all")
+deg <- degree(ig_network, mode = "all")
 cat('Average node degree: ', mean(deg), '\n' )
 
-hist(deg, breaks=1:vcount(ig_network)-1, main="Histogram of node degree")
+hist(deg, breaks = seq(-0.5, max(deg) + 0.5, by = 1), main = "Histogram of node degree", xlab = "Degree")
 
-deg.dist <- degree_distribution(ig_network, cumulative=T, mode="all")
+deg.dist <- degree_distribution(ig_network, cumulative = TRUE, mode = "all")
 
-plot( x=0:max(deg), y=1-deg.dist, pch=19, cex=1.2, col="orange", 
-      xlab="Degree", ylab="Cumulative Frequency")
+plot(x = 0:max(deg), y = 1 - deg.dist, pch = 19, cex = 1.2, col = "orange",
+     xlab = "Degree", ylab = "Cumulative Frequency")
 ```
 
 ## Hubs and authorities
@@ -270,6 +297,7 @@ Hubs are nodes with many outgoing links (strong predictors of many other feature
 ```{r, warning = FALSE}
 # colour the nodes of the inferred network by their data layer
 layer_colors <- c(gene = "steel blue", phenotype = '#842F39', protein = "orange")
+set.seed(1)
 l <- layout_with_kk(ig_network)
 
 plot_scores <- function(scores, title){
@@ -281,20 +309,35 @@ plot_scores <- function(scores, title){
        vertex.label.color = 'black',
        vertex.label.cex = .7,
        layout = l,
-       vertex.size = scores * 20, main = title)
-  legend(x = -1.5, y = -1.1, names(layer_colors), pch = 21,
+       edge.arrow.size = .4,
+       vertex.size = 5 + scores * 20, main = title)
+  legend("bottomleft", names(layer_colors), pch = 21, xpd = TRUE,
          col = "#777777", pt.bg = layer_colors, pt.cex = 2, cex = .8, bty = "n", ncol = 1)
 }
 
-hs <- hub_score(ig_network, weights = NA)$vector
-plot_scores(hs, "Hubs")
+hs <- hits_scores(ig_network, weights = NA)
+plot_scores(hs$hub, "Hubs")
 ```
 
 ...while authorities get many incoming links from hubs (features that are well explained by hubs).
 
 ```{r, warning = FALSE}
-au <- authority_score(ig_network, weights = NA)$vector
-plot_scores(au, "Authorities")
+plot_scores(hs$authority, "Authorities")
+```
+
+# Stability selection
+
+A single cross-validation depends on how the samples are split into folds. With `sel_iterations`, KiMONo repeats every model with different fold assignments and reports the mean and standard deviation of the effect sizes and model performance, plus the selection frequency (`sel_freq`) of each predictor.
+
+```{r, warning = FALSE, results = 'hide'}
+stable_network <- kimono(input_data, prior_network, sel_iterations = 10, core = 2)
+```
+
+```{r, warning = FALSE}
+stable_network[predictor != '(Intercept)' & sel_freq > 0,
+               .(target, predictor, mean_value = round(mean_value, 2), sd_value = round(sd_value, 2), sel_freq)][order(target, -sel_freq)]
+
+to_igraph(stable_network[sel_freq >= 0.8]) %>% plot_kimono(title = 'Edges selected in at least 80% of the runs')
 ```
 
 # Handling missing data
@@ -304,9 +347,9 @@ KiMONo handles missing data with a two-step approach: the data is imputed first 
 1. kNN imputation, followed by the default sparse group lasso (knnKiMONo)
 2. Network guided multiple imputation (ngMice), followed by a lasso that aggregates the imputed datasets (GALasso or SALasso)
 
-The next code snippet takes the input data used previously for KiMONo example and randomly removes 5% of the data in the gene and protein matrices alike.
+The next code snippet takes the input data used previously for the KiMONo example and randomly removes 5% of the values in the gene and protein matrices alike.
 
-```{r, warning=FALSE,message=FALSE}
+```{r, warning=FALSE, message=FALSE}
 set.seed(1234)
 
 missingness <- 0.05
@@ -316,101 +359,109 @@ for(layer in c('gene','protein')){
   n <- round(length(dat) * missingness)
   positions_sample <- sample(x = length(dat), size = n)
   dat[positions_sample] <- NA
-  input_data[[layer]] <- setDT(as.data.frame(dat))
+  input_data[[layer]] <- as.data.table(dat)
 }
+
+sapply(input_data, function(layer) sum(is.na(layer)))
 ```
 
 ## kNN imputation
 
 One of the imputation methods is based on k nearest neighbours averaging.
 
-```{r, warning=FALSE,message=FALSE}
-knn_imputed_data <- knn_imputation(input_data,seed = 1234)
+```{r, warning=FALSE, message=FALSE}
+knn_imputed_data <- knn_imputation(input_data, seed = 1234)
 ```
 
 ### knnKiMONo
 
-KiMONo has been boosted to apply sparse group lasso over kNN imputed data (knnKiMONo)
+The imputed data can be used with the default sparse group lasso (knnKiMONo).
 
-```{r,warning=FALSE,results='hide'}
-knn_network <- kimono(knn_imputed_data, prior_network,core = 2, infer_missing_prior = TRUE)
+```{r, warning=FALSE, results='hide'}
+knn_network <- kimono(knn_imputed_data, prior_network, core = 2, infer_missing_prior = TRUE)
 ```
 
 ```{r, warning=FALSE}
 to_igraph(knn_network) %>% plot_kimono(title='knnKiMONo Network (directed)')
-to_igraph(knn_network, directed = F) %>% plot_kimono(title='knnKiMONo Network (undirected)')
-DT::datatable(head(knn_network), class = 'cell-border stripe')
+to_igraph(knn_network, directed = FALSE) %>% plot_kimono(title='knnKiMONo Network (undirected)')
+DT::datatable(knn_network, class = 'cell-border stripe') %>% formatRound(c('value', 'r_squared', 'mse'), 3)
 ```
 
 ## Multiple imputation
 
-Another two-step approach is based on multiple imputation. KiMONo is powered by *mice* R package and the prior network combined with Pearson correlation (ngMice) to improve the time performance. You can find more details about this method in [Henao et. al, 2022](https://www.biorxiv.org/content/10.1101/2022.04.14.488153v1.full.pdf)
+Another two-step approach is based on multiple imputation. KiMONo is powered by the *mice* R package; to speed it up, each feature is imputed only with the features of the same layer it is connected to in the prior network (at most the five with the highest absolute Pearson correlation; ngMice). Layers without missing values are copied and layers with only one feature are imputed by sampling from the observed values. You can find more details about this method in [Henao et. al, 2022](https://www.biorxiv.org/content/10.1101/2022.04.14.488153v1.full.pdf).
 
-```{r,warning=FALSE,results='hide'}
-ng_imputed_data <- ngMice(input_data = input_data, prior_network = prior_network, m = 5, printFlag = FALSE)
+```{r, warning=FALSE, results='hide'}
+ng_imputed_data <- ngMice(input_data = input_data, prior_network = prior_network, m = 5,
+                          printFlag = FALSE, seed = 1234)
+```
+
+The result contains `m = 5` imputed datasets per layer:
+```{r, warning=FALSE}
+sapply(ng_imputed_data, length)
 ```
 
 ### GALasso
 
-Group Adaptive Lasso (GALasso), applies an adaptive weight for small regression coefficients and applies a group penalty as uniform variable selection across imputed datasets ( [Du et. al, 2020](https://arxiv.org/pdf/2003.07398.pdf) ).
+Grouped Adaptive Lasso (GALasso) applies a group penalty to the coefficients of each feature across the imputed datasets, which leads to a uniform variable selection. With `ADW_calculation = TRUE`, adaptive weights penalize features with small coefficients more ( [Du et. al, 2020](https://arxiv.org/pdf/2003.07398.pdf) ). The reported effect size is the mean over the imputed datasets.
 
-```{r, warning=FALSE,results='hide',message=FALSE}
-galasso_network <- kimono(input_data, prior_network, ng_imputed_data, method = 'galasso', ADW_calculation = TRUE, core = 2, infer_missing_prior = TRUE)
+```{r, warning=FALSE, results='hide', message=FALSE}
+galasso_network <- kimono(input_data, prior_network, imputed_data = ng_imputed_data, method = 'galasso',
+                          ADW_calculation = TRUE, core = 2, infer_missing_prior = TRUE)
 ```
 
-```{r,warning=FALSE}
+```{r, warning=FALSE}
 to_igraph(galasso_network) %>% plot_kimono(title='GALasso Network (directed)')
-to_igraph(galasso_network, directed = F) %>% plot_kimono(title='GALasso Network (undirected)')
-DT::datatable(head(galasso_network), class = 'cell-border stripe')
+to_igraph(galasso_network, directed = FALSE) %>% plot_kimono(title='GALasso Network (undirected)')
+DT::datatable(galasso_network, class = 'cell-border stripe') %>% formatRound(c('value', 'r_squared', 'mse'), 3)
 ```
 
 ### SALasso
 
-Stack Adaptive Lasso (SALasso), it is the summation of the objective functions across imputed datasets and optimize them jointly. As equal as GALasso, adaptive weights can be calculated to penalize the smaller regression coefficients ( [Du et. al, 2020](https://arxiv.org/pdf/2003.07398.pdf) ).
+Stacked Adaptive Lasso (SALasso) stacks the imputed datasets and optimizes one objective function over all of them. Samples with more missing values get a lower weight. As with GALasso, adaptive weights can be calculated to penalize the smaller regression coefficients ( [Du et. al, 2020](https://arxiv.org/pdf/2003.07398.pdf) ).
 
-```{r, warning=FALSE,results='hide',message=FALSE}
-salasso_network <- kimono(input_data, prior_network, ng_imputed_data, method = 'salasso', ADW_calculation = TRUE, core = 2, infer_missing_prior = TRUE)
+```{r, warning=FALSE, results='hide', message=FALSE}
+salasso_network <- kimono(input_data, prior_network, imputed_data = ng_imputed_data, method = 'salasso',
+                          ADW_calculation = TRUE, core = 2, infer_missing_prior = TRUE)
 ```
 
-```{r,warning=FALSE}
+```{r, warning=FALSE}
 to_igraph(salasso_network) %>% plot_kimono(title='SALasso Network (directed)')
-to_igraph(salasso_network, directed = F) %>% plot_kimono(title='SALasso Network (undirected)')
-DT::datatable(head(salasso_network), class = 'cell-border stripe')
+to_igraph(salasso_network, directed = FALSE) %>% plot_kimono(title='SALasso Network (undirected)')
+DT::datatable(salasso_network, class = 'cell-border stripe') %>% formatRound(c('value', 'r_squared', 'mse'), 3)
 ```
 
 # Troubleshooting
 ***
 ## Installation
 
-You can either install KiMONo locally by cloning the repository or using the devtools package.
+KiMONo depends on the Bioconductor package `impute`. Install it first:
+
+```{r, eval = FALSE}
+install.packages("BiocManager")
+BiocManager::install("impute")
+```
 
 ### Github Installation
 
-1. Install the devtools package and load it in R
-
-```{r ,eval = FALSE }
-install.packages("devtools")
-library(devtools)
-```
-
-2. Install KiMONo in R and load the package
-```{r , eval = FALSE }
-install_github("cellmapslab/kimono")
+```{r, eval = FALSE}
+install.packages("remotes")
+remotes::install_github("cellmapslab/kimono")
 library(kimono)
 ```
 
 ### Local Installation
 
-1. In your terminal change the working directory to the location you want to install KiMONo 
+1. In your terminal change the working directory to the location you want to install KiMONo
 
-2. Clone the repository: 
-```{sh , eval = FALSE }
+2. Clone the repository:
+```{sh, eval = FALSE}
 git clone https://github.com/cellmapslab/kimono.git
 ```
 
-3. Install KiMONo in R and load the package 
+3. Install KiMONo in R and load the package
 
-```{r , eval = FALSE }
+```{r, eval = FALSE}
 install.packages("yourpath/kimono/", repos = NULL, type = "source")
 library(kimono)
 ```
@@ -418,15 +469,17 @@ library(kimono)
 
 ## Dependencies CentOS
 ### oem
- CentOS needs a different version of RcppArmadillo:
-```{r , eval = FALSE }
- install.packages("RcppArmadillo", repos="https://rcppcore.github.io/drat")
+CentOS needs a different version of RcppArmadillo:
+```{r, eval = FALSE}
+install.packages("RcppArmadillo", repos = "https://rcppcore.github.io/drat")
 ```
+
+## Parallel computation
+
+With `core > 1`, the worker processes load the **installed** version of KiMONo. After changing the package source, reinstall it before running in parallel.
 
 # Session
 ***
-```{r , eval = FALSE }
- sessionInfo()
+```{r}
+sessionInfo()
 ```
-
-
