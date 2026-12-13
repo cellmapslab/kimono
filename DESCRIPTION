@@ -1,27 +1,40 @@
 Package: kimono
-Title: Knowledge-guIded Multi-Omic NetOwrk inference
-Version: 2.0.1.0006
+Title: Knowledge-Guided Multi-Omic Network Inference
+Version: 2.0.1.0007
 Authors@R: 
     person(given = "Christoph",
            family = "Ogris",
            role = c("aut", "cre"),
            email = "christoph.ogris@helmholtz-muenchen.de")
-Description: Infers a multi-level network based on large heterogeneous paired data using prior information.
-License: GNU GPLv3
+Description: Infers a multi-level network from large heterogeneous paired omics
+    data. One sparse group lasso model is trained per feature, using prior
+    knowledge to select its predictors. Data with missing values can be handled
+    with kNN imputation or with network guided multiple imputation combined
+    with grouped or stacked adaptive lasso.
+License: GPL-3
+URL: https://github.com/cellmapslab/kimono, https://cellmapslab.github.io/kimono/
+BugReports: https://github.com/cellmapslab/kimono/issues
 Encoding: UTF-8
-LazyData: true
 Depends:
-    R (>= 3.4.4),
+    R (>= 3.5.0),
     data.table,
     dplyr,
     oem,
     foreach,
     igraph,
-    doSNOW,
-    tidyverse,
-    mice,
-    impute,
-    miselect,
+    doSNOW
+Imports:
     checkmate,
-    hmlasso
-RoxygenNote: 7.2.1
+    grDevices,
+    graphics,
+    impute,
+    mice,
+    miselect,
+    snow,
+    stats,
+    utils
+Suggests:
+    testthat (>= 3.0.0)
+biocViews:
+Config/testthat/edition: 3
+Config/roxygen2/version: 8.1.2

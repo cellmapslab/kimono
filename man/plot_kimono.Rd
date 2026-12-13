@@ -2,18 +2,18 @@
 % Please edit documentation in R/analysis.R
 \name{plot_kimono}
 \alias{plot_kimono}
-\title{generate igraph}
+\title{Plot a kimono network}
 \usage{
 plot_kimono(ig_kimono, title = "")
 }
 \arguments{
-\item{ig_kimono}{igraph of kimono network}
+\item{ig_kimono}{igraph of kimono network, see \code{\link{to_igraph}}}
 
 \item{title}{plot title}
 }
 \value{
-igraph
+NULL, called for the plot
 }
 \description{
-generate igraph
+Plot a kimono network
 }

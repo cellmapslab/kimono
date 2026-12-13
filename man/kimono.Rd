@@ -2,7 +2,7 @@
 % Please edit documentation in R/kimono.R
 \name{kimono}
 \alias{kimono}
-\title{Run Kimono - Knowledge-guIded Multi-Omic Netowrk inference}
+\title{Run Kimono - Knowledge-guIded Multi-Omic Network inference}
 \usage{
 kimono(
   input_data,
@@ -16,32 +16,38 @@ kimono(
   specific_layer = NULL,
   scdata = FALSE,
   infer_missing_prior = FALSE,
-  saveintermediate = FALSE,
-  ...
+  saveintermediate = FALSE
 )
 }
 \arguments{
-\item{input_data}{- list of omics data. First list element will be used as predictor}
+\item{input_data}{named list of data.tables (samples x features). All layers need the same samples in the same row order.}
 
-\item{prior_network}{- igraph with prior information}
+\item{prior_network}{igraph with prior information, see \code{\link{create_prior_network}}}
 
-\item{min_features}{- autoexclude models with less than 2 features (defaul}
+\item{imputed_data}{multiply imputed data, only for \code{method = "galasso"} or \code{"salasso"}, see \code{\link{ngMice}}}
 
-\item{core}{- if core != 1 kimono will perform an parallell computation}
+\item{method}{one of "sgl" (sparse group lasso, default), "salasso", "galasso"}
 
-\item{specific_layer}{- specify layer}
+\item{ADW_calculation}{calculate adaptive weights (galasso / salasso)}
 
-\item{scdata}{- if single cell data}
+\item{min_features}{autoexclude models with less than min_features features (default 2)}
 
-\item{infer_missing_prior}{- if kimono should infer missing prior}
+\item{sel_iterations}{if != 0, run stability selection (sgl) with this many iterations}
 
-\item{saveintermediate}{- save each intermediate result}
+\item{core}{number of cores; if > 1 kimono runs in parallel}
 
-\item{DEBUG}{- only run on subset}
+\item{specific_layer}{infer only the models of these layers}
+
+\item{scdata}{if single cell data}
+
+\item{infer_missing_prior}{if kimono should infer the prior of layers without prior}
+
+\item{saveintermediate}{save each intermediate result as tsv in the working directory}
 }
 \value{
-a network in form of an edge table
+a network in form of an edge table, NULL if no association could be inferred
 }
 \description{
-Run Kimono - Knowledge-guIded Multi-Omic Netowrk inference
+Trains one regression model per feature (node) of the prior network, using the features
+connected to it in the prior network as predictors, and combines all models into one network.
 }

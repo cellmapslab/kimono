@@ -2,18 +2,19 @@
 % Please edit documentation in R/create_prior.R
 \name{load_mapping}
 \alias{load_mapping}
-\title{loading mapping files}
+\title{Load a mapping file}
 \usage{
 load_mapping(df, layers = NA)
 }
 \arguments{
-\item{df}{data frame or mapping file}
+\item{df}{data frame with two columns; each row is a pair of related features}
 
-\item{layers}{- default NA, if no colnames please specify your layer names here}
+\item{layers}{the two layer names of the columns; if not given, the column names of df are used}
 }
 \value{
-data frame containing all mappings
+data.table with columns 'A', 'B', 'layer_A', 'layer_B'
 }
 \description{
-loading mapping files
+Adds the layer names to a two column mapping, so that it can be passed to
+\code{\link{create_prior_network}}.
 }

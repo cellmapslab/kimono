@@ -1,2 +1,6 @@
 ^.*\.Rproj$
 ^\.Rproj\.user$
+^docs$
+^\.github$
+^.*\.ipynb_checkpoints$
+^tmp_kimono_.*\.tsv$

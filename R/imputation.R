@@ -1,117 +1,145 @@
-#' @rdname kimono kNN imputation
-#' @keywords internal
-#' @param input_data data.table - with data containing NAs to be imputed
+#' kNN imputation of each layer
+#'
+#' Imputes the missing values of every layer separately with \code{impute::impute.knn}.
+#' The result can be passed to \code{\link{kimono}} instead of the original data.
+#'
+#' @param input_data named list of data.tables (samples x features) containing NAs
 #' @param seed integer - random seed
-#' @param ... remain arguments for function impute.knn
-#' @return data.table with NAs imputed
-
-knn_imputation <- function(input_data, seed, ...){
+#' @param ... further arguments for \code{impute::impute.knn}, e.g. \code{k}
+#' @return input_data with the NAs imputed
+#' @export
+knn_imputation <- function(input_data, seed = 1234, ...){
   imputed_data <- input_data
   message("KNN imputation + KiMONo")
-  # Which data is missing?
-  # "gene", "methylation", "cnv", "phenotype"
-  for (data.table.name in names(input_data)) {
-    mis.val.count <- sum(is.na(input_data[[data.table.name]]))
-    message(paste0("# of missing values by ", data.table.name, ": ", mis.val.count))
+  for (layer in names(input_data)) {
+    message(paste0("# of missing values by ", layer, ": ", sum(is.na(input_data[[layer]]))))
   }
   message("Starting KNN imputation ...")
   # impute missing values on each level (e.g. gene or cnv data.table) separately
-  for (data.table.name in names(input_data)) {
-    data.table <- input_data[[data.table.name]]
-    mis.val.count <- sum(is.na(data.table))
-    if (mis.val.count == 0) {
-      message(paste0("No missing data. Skip ", data.table.name))
+  for (layer in names(input_data)) {
+    layer_data <- input_data[[layer]]
+    if (!anyNA(layer_data)) {
+      message(paste0("No missing data. Skip ", layer))
+      next
     }
-    else{
-      message(paste0("Imputing ", data.table.name))
-      data <- as.data.frame(data.table)
-      # transform
-      # originally, knn.impute requires rows columns as samples
-      # this is important since default behavior is any row(e.g. gene)
-      # with more than rowmax% (default: 50%) missing are imputed using the overall mean per sample (column)
-      # additionally, if any column has more than colmax% (default: 80%) missing data, the program halts and reports an error
-      data.t <- t(data)
-      dataImp <- impute.knn(data.t, rng.seed = seed,...)
-      dataImp <- t(dataImp$data)
-      message("Finished")
-      imputed_data[[data.table.name]] <- as.data.table(dataImp)
-    }
+    message(paste0("Imputing ", layer))
+    # impute.knn expects features in rows and samples in columns.
+    # by default rows (features) with more than rowmax (50%) missing values are imputed with the
+    # overall mean per sample, and it stops if a sample has more than colmax (80%) missing values
+    data_t <- t(as.matrix(layer_data))
+    data_imputed <- impute::impute.knn(data_t, rng.seed = seed, ...)
+    imputed_data[[layer]] <- as.data.table(t(data_imputed$data))
+    message("Finished")
   }
-  return(imputed_data)
+  imputed_data
 }
 
-#' @rdname kimono Network Guided Multiple Imputation
-#' @keywords internal
-#' @param input_data data.table - with data containing NAs to be imputed
-#' @param prior_network igraph object - network to be used as reference
-#' @param corr_threshold numerical - threshold value for correlation
+#' Network guided multiple imputation (ngMice)
+#'
+#' Imputes each layer \code{m} times with \code{mice}. For each feature, mice only uses
+#' features of the same layer that are connected to it in the prior network; if there are more than
+#' five, only the five with the highest absolute correlation (and above \code{corr_threshold}) are used.
+#' Layers without missing values are copied \code{m} times. Features that are not part of the
+#' prior network are dropped from the imputed layers.
+#'
+#' @param input_data named list of data.tables (samples x features) containing NAs
+#' @param prior_network igraph object - network to be used as reference, see \code{\link{create_prior_network}}
+#' @param corr_threshold numerical - minimal absolute correlation of a predictor (default 0.1)
 #' @param m numerical - number of multiple imputations to be performed
-#' @param ... remain arguments fro function mice
-#' @return data.table with m times multiple imputation outputs per matrix in input_data
+#' @param ... further arguments for \code{mice::mice}, e.g. \code{method}, \code{seed}, \code{printFlag}
+#' @return named list (one element per layer) of lists with \code{m} imputed data.frames
+#' @export
+ngMice <- function(input_data, prior_network, corr_threshold = 0.1, m = 5, ...){
+  nodes <- unlist(lapply(names(input_data), function(k) paste0(k, '___', colnames(input_data[[k]]))))
+  new_network <- induced_subgraph(prior_network, V(prior_network)$name[V(prior_network)$name %in% nodes])
+  new_network <- delete_vertices(new_network, which(degree(new_network) == 0))
 
-ngMice <- function(input_data, prior_network, corr_threshold, m, ...){
-  nodes <- c()
-  for(k in names(input_data)){
-    nodes <- c(nodes,paste0(k,'___',colnames(input_data[[k]])))
-  }
-  new_network <- induced.subgraph(prior_network,V(prior_network)$name[V(prior_network)$name %in% nodes])
-  
-  isolated = which(degree(new_network)==0)
-  new_network = delete.vertices(new_network, isolated)
-  
   imputed_data <- list()
-  for(layer in names(input_data)){
-    
-    if(!any(is.na(input_data[[layer]]))){
-      pheno <- list()
-      for(i in seq(m)){
-        pheno[[i]] <- input_data[[layer]]
-      }
-      
-      imputed_data[[layer]] <- pheno
-      
-      break
+  for (layer in names(input_data)) {
+    layer_data <- as.data.frame(input_data[[layer]])
+
+    if (!anyNA(layer_data)) {
+      imputed_data[[layer]] <- rep(list(layer_data), m)
+      next
     }
-    
-    node_names <- V(new_network)$name[V(new_network)$layer == layer]
-    node_names <- gsub(pattern = paste0(layer,"___"),replacement = '',x = node_names)
-    conserve <- which(colnames(input_data[[layer]]) %in% node_names)
-    input_data[[layer]] <- input_data[[layer]][,..conserve]
-    
-    d <- distances(new_network,paste0(layer,"___",colnames(input_data[[layer]])),mode="all")
-    d <- d[,rownames(d)]
-    to_constrain <- ifelse(d == 0 | d == Inf,0,1)
-    colnames(to_constrain) <- rownames(to_constrain) <- gsub(pattern = paste0(layer,"___"),replacement = "",x =  colnames(to_constrain))
-    
-    diag(to_constrain) <- 0
-    
-    to_constrain <- to_constrain[which(rowSums(to_constrain) > 0),which(colSums(to_constrain) > 0)]
-    data <- as.matrix(input_data[[layer]])
-    result <- sapply(colnames(to_constrain),function(i){
-      x <- to_constrain[i,]
-      to_correlate <- names(x)[x == 1]
-      row_name <- i
-      if(length(to_correlate) <= 5){return(x)}
-      corr_result <- abs(cor(data[,to_correlate],data[,row_name],use="pairwise.complete.obs"))
-      names(corr_result) <- to_correlate
-      corr_result <- corr_result[order(corr_result,decreasing = TRUE)]
-      
-      to_flip <- corr_result < corr_threshold
-      if(length(to_correlate) - sum(to_flip,na.rm = TRUE) >= 5){
-        x[names(corr_result)[6:length(corr_result)]] <- 0   
-      }else{
-        x[names(corr_result)[to_flip]] <- 0
-        
-      }
-      return(x)
-    })
-    data <- data[,colnames(result)]
-    #mids <- parlmice_wrapper(data = data,m = 5,cluster.seed=1234,n.core = 5,n.imp.core = 1,method="norm", predictorMatrix=result)
-    mids <- mice(data = data, predictorMatrix=result, m = m, ...)
-    pre_imputed_data <- lapply(seq(m), function(i) complete(mids, action = i))
-    imputed_data[[layer]] <- pre_imputed_data
-    
+
+    prefix <- paste0(layer, "___")
+    layer_nodes <- V(new_network)$name[V(new_network)$layer %in% layer]
+    node_names <- substring(layer_nodes, nchar(prefix) + 1)
+    conserve <- colnames(layer_data)[colnames(layer_data) %in% node_names]
+
+    predictor_matrix <- NULL
+    if (length(conserve) > 1) {
+      predictor_matrix <- ng_predictor_matrix(new_network, as.matrix(layer_data[, conserve, drop = FALSE]),
+                                              prefix, corr_threshold)
+    }
+
+    if (ncol(layer_data) == 1) {
+      warning("layer '", layer, "' has only one feature; imputing it with random draws from its observed values")
+      imputed_data[[layer]] <- lapply(seq_len(m), function(i) impute_by_sampling(layer_data))
+      next
+    }
+
+    if (is.null(predictor_matrix)) {
+      warning("layer '", layer, "' has no usable prior network; imputing it with the default mice predictors")
+      mids <- mice::mice(data = layer_data, m = m, ...)
+    } else {
+      mids <- mice::mice(data = layer_data[, colnames(predictor_matrix), drop = FALSE],
+                         predictorMatrix = predictor_matrix, m = m, ...)
+    }
+    imputed_data[[layer]] <- lapply(seq_len(m), function(i) mice::complete(mids, action = i))
   }
-  
-  return(imputed_data)
+
+  imputed_data
+}
+
+#' Impute the missing values of each column with random draws from its observed values
+#' @param data data.frame
+#' @noRd
+impute_by_sampling <- function(data){
+  for (column in colnames(data)) {
+    missing <- is.na(data[[column]])
+    observed <- data[[column]][!missing]
+    if (any(missing) && length(observed) > 0)
+      data[[column]][missing] <- observed[sample.int(length(observed), sum(missing), replace = TRUE)]
+  }
+  data
+}
+
+#' mice predictor matrix (rows: features to impute, columns: their predictors) from the prior network
+#' @param network prior network restricted to the data
+#' @param data sample x feature matrix of one layer, features are nodes of the network
+#' @param prefix layer prefix of the node names
+#' @param corr_threshold minimal absolute correlation of a predictor
+#' @return square 0/1 matrix, or NULL if no feature has a connection
+#' @noRd
+ng_predictor_matrix <- function(network, data, prefix, corr_threshold){
+  d <- distances(network, paste0(prefix, colnames(data)), paste0(prefix, colnames(data)), mode = "all")
+  connected <- ifelse(d == 0 | d == Inf, 0, 1)
+  rownames(connected) <- colnames(connected) <- colnames(data)
+
+  keep <- rowSums(connected) > 0
+  if (sum(keep) < 2) return(NULL)
+  connected <- connected[keep, keep, drop = FALSE]
+
+  predictors <- t(vapply(rownames(connected), function(target){
+    x <- connected[target, ]
+    to_correlate <- names(x)[x == 1]
+    if (length(to_correlate) <= 5) return(x)
+
+    corr_result <- abs(as.vector(stats::cor(data[, to_correlate], data[, target], use = "pairwise.complete.obs")))
+    names(corr_result) <- to_correlate
+    corr_result <- sort(corr_result, decreasing = TRUE, na.last = TRUE)
+
+    above <- !is.na(corr_result) & corr_result >= corr_threshold
+    if (sum(above) >= 5) {
+      # keep the five best correlated predictors
+      x[names(corr_result)[-(1:5)]] <- 0
+    } else {
+      x[names(corr_result)[!above]] <- 0
+    }
+    x
+  }, numeric(ncol(connected))))
+  dimnames(predictors) <- dimnames(connected)
+  predictors
 }

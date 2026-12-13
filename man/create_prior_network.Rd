@@ -2,16 +2,17 @@
 % Please edit documentation in R/create_prior.R
 \name{create_prior_network}
 \alias{create_prior_network}
-\title{creating a prior network on basis of the prior_map}
+\title{Create a prior network from a mapping}
 \usage{
 create_prior_network(prior_map)
 }
 \arguments{
-\item{prior_map}{data frame - edge list -wir column names  'A','B','layer_A','layer_B'}
+\item{prior_map}{data frame - edge list with the columns 'A', 'B', 'layer_A', 'layer_B'}
 }
 \value{
-igraph network
+undirected igraph network
 }
 \description{
-creating a prior network on basis of the prior_map
+Nodes are named "layer___feature" and carry the vertex attribute \code{layer}.
+Rows with empty or missing features and duplicated rows are removed.
 }
